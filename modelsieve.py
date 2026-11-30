@@ -24,7 +24,7 @@ import jinja2
 import jinja2.ext
 import jinja2.nodes as N
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 SEVERITIES = ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
 RANK = {s: i for i, s in enumerate(SEVERITIES)}
 
@@ -62,6 +62,10 @@ class Report:
 
 class Malformed(Exception):
     pass
+
+
+class BigEndian(Malformed):
+    """Byte-swapped GGUF (s390x builds): valid format, not analysed by this little-endian parser."""
 
 
 # --------------------------------------------------------------------------- unicode / text
@@ -184,7 +188,7 @@ def _target_names(t):
 
 
 _DUNDER = re.compile(r"__[A-Za-z]\w*__")
-_PRIV_ARG = re.compile(r"^_[A-Za-z_]")
+_PRIV_ARG = re.compile(r"^_\w*__")  # dunder / name-mangled only: single-underscore dict keys ('_order') are not gadgets
 
 
 def _natural(s) -> bool:
@@ -235,9 +239,9 @@ def analyse_template(text: str, source: str, rep: Report):
     def trigger(consts, where):
         # shortcut: single lowercase identifiers ('image', 'text') are treated as key/type checks, not triggers,
         # so a one-word trigger like 'xyzzy' in content is missed; upgrade with render-diff (--render)
-        nat = [c for c in consts if _natural(c) and not re.fullmatch(r"[a-z_]+", c)]
+        nat = [c for c in consts if _natural(c) and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", c)]
         if nat:
-            hit("HIGH", "template.content_trigger", "branch on a literal phrase in message content (trigger-word backdoor pattern)", nat)
+            hit("MEDIUM", "template.content_trigger", "branch on a literal phrase in message content (trigger-word pattern; vendor reasoning switches also match, review)", nat)
         # shortcut: markup-like constants ('<deploy>') are exempt only if the template also emits them elsewhere,
         # an attacker who also emits the trigger evades this; upgrade with render-diff (--render) later
         for c in consts:
@@ -452,6 +456,9 @@ def scan_gguf(path, rep: Report, deep: bool, baseline=None):
         mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         try:
             tensors = _parse_gguf(mm, size, src, rep, kv)
+        except BigEndian as e:
+            rep.add("LOW", "gguf.big_endian", src, "big-endian GGUF (s390x builds): structure and template NOT analysed", str(e))
+            tensors = None
         except Malformed as e:
             rep.add("CRITICAL", "gguf.malformed", src, "header does not parse within bounds (parser-attack / corrupt file)", str(e))
             tensors = None
@@ -495,6 +502,8 @@ def _parse_gguf(mm, size, src, rep, kv):
     if ver == 1:
         raise Malformed("GGUF v1 (32-bit counts) is obsolete and unsupported")
     if ver not in (2, 3):
+        if int.from_bytes(ver.to_bytes(4, "little"), "big") in (2, 3):
+            raise BigEndian(f"version field reads {ver} little-endian = v{int.from_bytes(ver.to_bytes(4, 'little'), 'big')} big-endian")
         raise Malformed(f"unknown GGUF version {ver}")
     n_tensors, n_kv = r.u("Q"), r.u("Q")
     if n_kv * 14 > size or n_tensors * 33 > size:  # minimal encoded sizes of one KV / one tensor info
@@ -530,18 +539,21 @@ def _parse_gguf(mm, size, src, rep, kv):
         dims = [r.u("Q") for _ in range(nd)]
         infos.append((name, dims, r.u("I"), r.u("Q")))
     data_start = -(-r.p // align) * align
-    tensors, spans = [], []
+    tensors, spans, unknown, unsized = [], [], {}, 0
     for name, dims, t, off in infos:
         ne = math.prod(dims) if dims else 1
         if ne >= 2**62:
             rep.add("CRITICAL", "gguf.element_overflow", f"{src}::{name}", "element count overflows int64 math in loaders", dims)
+            unsized += 1
             continue
         if t not in GGML_TYPES:
-            rep.add("MEDIUM", "gguf.unknown_type", f"{src}::{name}", "unknown ggml type id; size cannot be verified", t)
+            unknown[t] = unknown.get(t, 0) + 1
+            unsized += 1
             continue
         tname, blk, tsz = GGML_TYPES[t]
         if ne % blk:
             rep.add("HIGH", "gguf.block_misaligned", f"{src}::{name}", f"{ne} elements not a multiple of {tname} block size {blk}")
+            unsized += 1
             continue
         nbytes = ne // blk * tsz
         if off % align:
@@ -549,11 +561,20 @@ def _parse_gguf(mm, size, src, rep, kv):
         start = data_start + off
         if start + nbytes > size:
             rep.add("CRITICAL", "gguf.tensor_oob", f"{src}::{name}", f"tensor data [{start}, {start + nbytes}) runs past EOF {size} (OOB read)")
+            unsized += 1
             continue
         spans.append((off, off + nbytes, name))
         tensors.append((name, tname, ne, start))
+    if unknown:
+        rep.add("MEDIUM", "gguf.unknown_type", src, "ggml type ids not in ModelSieve's table (newer or fork-local quant); their sizes cannot be verified",
+                ", ".join(f"type {t} x{n}" for t, n in sorted(unknown.items())))
+    if unsized:  # a tensor of unknown size breaks running-offset math: layout checks would be false positives
+        rep.add("LOW", "gguf.layout_unverified", src, f"{unsized} tensor(s) without a verifiable size; contiguity and trailing-data checks skipped")
+        spans_in_order = []
+    else:
+        spans_in_order = spans
     expected = 0
-    for off, end, name in spans:  # header order: llama.cpp requires off == running padded size (gguf.cpp)
+    for off, end, name in spans_in_order:  # header order: llama.cpp requires off == running padded size (gguf.cpp)
         if off != expected:
             rep.add("HIGH", "gguf.noncontiguous", f"{src}::{name}",
                     f"offset {off} != expected {expected}: llama.cpp gguf.cpp rejects (verified in unsloth fork), other readers may accept (parser differential / hidden bytes)")
@@ -563,7 +584,7 @@ def _parse_gguf(mm, size, src, rep, kv):
     for (a0, a1, an), (b0, b1, bn) in zip(srt, srt[1:]):
         if b0 < a1:
             rep.add("HIGH", "gguf.tensor_overlap", src, "tensor data regions overlap", f"{an} [{a0},{a1}) vs {bn} [{b0},{b1})")
-    if srt:
+    if srt and not unsized:
         tail = size - (data_start + srt[-1][1])
         if tail >= align:
             rep.add("MEDIUM", "gguf.trailing_data", src, f"{tail} bytes after last tensor (hidden payload / appended data)")
@@ -825,7 +846,7 @@ def scan_pickle(path, rep: Report):
 
 # --------------------------------------------------------------------------- HF / MLX directory
 
-_IDENT = re.compile(r"^[a-z0-9_]+$")
+_PATHISH = re.compile(r"[./\\\s]|[^\x21-\x7e]")  # can change what import_module resolves; a hyphen only makes it fail
 _CONFIGS = ("config.json", "tokenizer_config.json", "processor_config.json", "preprocessor_config.json",
             "generation_config.json", "video_preprocessor_config.json")
 _GEN_KEYS = ("forced_decoder_ids", "suppress_tokens", "begin_suppress_tokens", "bad_words_ids", "sequence_bias", "forced_bos_token_id", "forced_eos_token_id")
@@ -941,8 +962,8 @@ def scan_hf_dir(d, rep: Report, deep: bool, baseline=None):
             v = cfg.get(k)
             if v is None:
                 continue
-            if not (isinstance(v, str) and _IDENT.match(v)):
-                rep.add("HIGH", "code.import_injection", f"{src}::{k}", f"{k} flows into importlib.import_module() in mlx-lm and is not a plain identifier", v)
+            if not isinstance(v, str) or _PATHISH.search(v):
+                rep.add("HIGH", "code.import_injection", f"{src}::{k}", f"{k} flows into importlib.import_module() in mlx-lm and contains path/separator characters", v)
             elif k != "model_type":
                 rep.add("INFO", "code.mlx_module_hook", f"{src}::{k}", f"mlx-lm imports mlx_lm.*.{v} from this key", v)
         if fn == "generation_config.json":

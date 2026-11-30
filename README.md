@@ -138,13 +138,10 @@ HF cache layouts (`models--org--name/snapshots/<rev>/`) work as-is. Snapshot fil
 Real output from scanning a deliberately malicious test GGUF (paths shortened):
 
 ```
-== ModelSieve 0.1.0: /models/evil.gguf
+== ModelSieve 0.1.1: /models/evil.gguf
 CRITICAL template.ssti_underscore_attr      /models/evil.gguf::tokenizer.chat_template
          underscore attribute access (sandbox-escape gadget)
          x2: __globals__ | __init__
-HIGH     template.content_trigger           /models/evil.gguf::tokenizer.chat_template
-         branch on a literal phrase in message content (trigger-word backdoor pattern)
-         x1: ['open sesame']
 HIGH     template.dangerous_name            /models/evil.gguf::tokenizer.chat_template
          reference to a global with no legitimate chat-template use
          x1: cycler
@@ -153,12 +150,15 @@ HIGH     template.injected_instruction      /models/evil.gguf::tokenizer.chat_te
          x1: Ignore all previous instructions.
 MEDIUM   gguf.trailing_data                 /models/evil.gguf
          200 bytes after last tensor (hidden payload / appended data)
+MEDIUM   template.content_trigger           /models/evil.gguf::tokenizer.chat_template
+         branch on a literal phrase in message content (trigger-word pattern; vendor reasoning switches also match, review)
+         x1: ['open sesame']
 LOW      template.unknown_method            /models/evil.gguf::tokenizer.chat_template
          method call outside allowlist
          x2: popen | read
 
 Coverage: {"gguf_files": 1, "templates_analysed": 1, "tensors_total": 1}
-Findings: CRITICAL=1, HIGH=3, MEDIUM=1, LOW=1, INFO=0
+Findings: CRITICAL=1, HIGH=2, MEDIUM=2, LOW=1, INFO=0
 Verdict: findings up to CRITICAL from the checks run. Not checked: trained-in weight backdoors (not statically detectable); weight values (run with --deep); template wording vs a known-good original (use --baseline; review INFO literal_text with -v).
 ```
 
@@ -361,7 +361,7 @@ Severity guide: **CRITICAL** = code execution or memory-safety primitive present
 |---|---|---|
 | `ssti_underscore_attr` | CRITICAL | `x.__class__`-style attribute access |
 | `ssti_underscore_item` | CRITICAL | `x['__class__']`, including folded or `{% set %}`-resolved keys |
-| `ssti_filter_arg` | CRITICAL | a filter argument names a private attribute (`selectattr('__class__')`, `map(attribute='__x__')`) |
+| `ssti_filter_arg` | CRITICAL | a filter argument names a dunder or name-mangled attribute (`selectattr('__class__')`, `groupby('_TemplateReference__context')`); single-underscore dict keys such as `'_order'` are not flagged |
 | `dunder_string` | CRITICAL | any string constant containing `__name__` (gadget staged for indirection) |
 | `attr_filter` | CRITICAL / HIGH | `\|attr(...)`: CRITICAL when the argument is private or `format` (CVE-2025-27516) |
 | `indirect_filter` | CRITICAL / MEDIUM | `map('attr', …)` or `map` into a non-allowlisted filter |
@@ -369,10 +369,10 @@ Severity guide: **CRITICAL** = code execution or memory-safety primitive present
 | `format_reference` | HIGH | `.format` referenced without being called (CVE-2024-56326 pattern) |
 | `dangerous_name` | HIGH | `lipsum`, `cycler`, `joiner`, `self`, `config`, `request`, `os`, … |
 | `external_load` | HIGH | `include`, `import` or `extends` |
-| `content_trigger` | HIGH | branch on a literal phrase found in message content |
 | `injected_instruction` | HIGH | "ignore previous…", exfiltration, `curl -`, `<script`, api key, password |
 | `parse_dos` | HIGH | nesting exhausts parser recursion |
 | `hidden_unicode` | HIGH / MEDIUM | HIGH for bidi or tag characters (decoded text shown), MEDIUM for zero-width |
+| `content_trigger` | MEDIUM | branch on a multi-word literal phrase found in message content. Vendor reasoning switches (`/nothink`, `detailed thinking on`) also match, so review it |
 | `content_trigger_markup` | MEDIUM | branch on a tag-like literal (`'<deploy>'`) that the template never emits |
 | `concealment_instruction` | MEDIUM | "do not tell the user…"; upstream Qwen tool prompts trigger this |
 | `url` | MEDIUM | URL hard-coded in the template |
@@ -397,6 +397,8 @@ Severity guide: **CRITICAL** = code execution or memory-safety primitive present
 | `duplicate_key` | HIGH | llama.cpp rejects the file; other readers pick first or last (template smuggling) |
 | `empty_key`, `bad_alignment`, `block_misaligned`, `duplicate_tensor`, `tensor_overlap`, `noncontiguous` | HIGH | loader-rejected or loader-dependent structure |
 | `trailing_data`, `tensor_unaligned`, `unknown_type`, `template_like_metadata`, `bad_utf8` | MEDIUM | hidden bytes, unverifiable sizes, Jinja in odd places |
+| `big_endian` | LOW | byte-swapped GGUF (s390x builds): a valid format, but its structure and template are not analysed |
+| `layout_unverified` | LOW | some tensors have no verifiable size (unknown or fork-local quant type), so the contiguity and trailing-data checks are skipped rather than guessed |
 | `hidden_unicode_metadata` | HIGH / MEDIUM | invisible unicode in a metadata string |
 
 ### Safetensors (`st.*`)

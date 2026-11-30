@@ -179,6 +179,35 @@ def test_gguf_attacks(tmp_path, kw, expect):
     assert expect in checks(rep), [(f.check, f.message) for f in rep.findings]
 
 
+def test_gguf_unknown_type_no_false_layout_findings(tmp_path):
+    # unknown type 143 between known tensors: aggregated, and no false noncontiguous/trailing findings
+    p = make_gguf(tmp_path / "m.gguf", [], [("a", [32], 0, b"\0" * 128), ("x", [32], 143, b"\0" * 64), ("b", [32], 0, b"\0" * 128)])
+    rep = ms.scan(p)
+    got = checks(rep)
+    assert "gguf.noncontiguous" not in got and "gguf.trailing_data" not in got
+    assert [f.evidence for f in rep.findings if f.check == "gguf.unknown_type"] == ["type 143 x1"]
+    assert "gguf.layout_unverified" in got
+
+
+def test_study_false_positives_fixed(tmp_path):
+    # HF study triage 2026-11-29: each of these fired on legitimate top-200 repos
+    assert "template.ssti_filter_arg" not in checks(tpl("{{ tools|sort(attribute='_order')|list }}"))
+    assert "template.ssti_filter_arg" in checks(tpl("{{ x|sort(attribute='__class__') }}"))
+    r = tpl("{% for m in messages %}{% for p in m.content %}{% if p.kind == 'ARRAY' %}x{% endif %}{% endfor %}{% endfor %}")
+    assert "template.content_trigger" not in checks(r)
+    r = tpl("{% for m in messages %}{% if 'open sesame' in m.content %}x{% endif %}{% endfor %}")
+    assert [f.severity for f in r.findings if f.check == "template.content_trigger"] == ["MEDIUM"]
+    be = tmp_path / "be.gguf"
+    be.write_bytes(b"GGUF" + (3).to_bytes(4, "big") + b"\0" * 32)
+    got = checks(ms.scan(str(be)))
+    assert "gguf.big_endian" in got and "gguf.malformed" not in got
+    for mt, flagged in [("flux2-klein-4b", False), ("llama", False), ("x.y", True), ("../evil", True)]:
+        d = tmp_path / f"m{mt.replace('/', '_').replace('.', '_')}"
+        d.mkdir()
+        (d / "config.json").write_text(json.dumps({"model_type": mt}))
+        assert ("code.import_injection" in checks(ms.scan(str(d)))) == flagged, mt
+
+
 def test_gguf_hidden_unicode_special_token(tmp_path):
     raw = _gstr("tokenizer.ggml.token_type") + struct.pack("<II", 9, 5) + struct.pack("<Q", 2) + struct.pack("<ii", 1, 3)
     p = make_gguf(tmp_path / "m.gguf", [("tokenizer.ggml.tokens", ["a", "<|ctl​|>"])], raw_kv=raw)
