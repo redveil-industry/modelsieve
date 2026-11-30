@@ -1,5 +1,6 @@
 # ModelSieve
 
+[![PyPI](https://img.shields.io/pypi/v/modelsieve)](https://pypi.org/project/modelsieve/)
 [![CI](https://github.com/redveil-industry/modelsieve/actions/workflows/ci.yml/badge.svg)](https://github.com/redveil-industry/modelsieve/actions/workflows/ci.yml)
 ![Python 3.9–3.13](https://img.shields.io/badge/python-3.9%E2%80%933.13-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -40,7 +41,7 @@ ModelSieve is a static security scanner for local LLM files: **GGUF** files and 
 ## Quick start
 
 ```bash
-pipx install git+https://github.com/redveil-industry/modelsieve
+pipx install modelsieve
 
 modelsieve ~/models/Qwen3-8B-Q5_K_M.gguf                          # one GGUF file
 modelsieve --deep ~/models/Qwen-MLX-4bit                          # MLX / HF dir, plus float weight values
@@ -64,9 +65,11 @@ The installed `modelsieve` command is safe to run from inside a downloaded model
 ### Install with pipx (recommended)
 
 ```bash
-pipx install git+https://github.com/redveil-industry/modelsieve   # base scanner
-pipx inject modelsieve numpy                                      # add --deep support
+pipx install modelsieve            # base scanner
+pipx install "modelsieve[deep]"    # or: include numpy for --deep
 ```
+
+Latest code from `main` instead of the PyPI release: `pipx install git+https://github.com/redveil-industry/modelsieve`.
 
 ### Run from source
 
