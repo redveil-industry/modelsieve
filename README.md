@@ -56,7 +56,7 @@ The installed `modelsieve` command is safe to run from inside a downloaded model
 
 | Requirement | Why | Verified with |
 |---|---|---|
-| Python ≥ 3.9 | `math.prod`, walrus operator | CI matrix: 3.9–3.13 on Ubuntu and macOS (see the CI badge) |
+| Python ≥ 3.9 | `math.prod`, walrus operator | CI: 3.10–3.13 on Ubuntu and macOS, 3.9 on macOS only (no 3.9 runner build for Ubuntu 26.04) |
 | `jinja2` ≥ 3.1.6 | used **only** to parse templates into an AST, never to render | 3.1.6 |
 | `numpy` (optional, `deep` extra) | only for `--deep` (imported lazily) | 2.4.6 |
 | `pytest` (optional, `test` extra) | only to run the test suite | 9.1.1 |
@@ -467,7 +467,7 @@ The suite has 72 tests and runs in under 1 s. Every fixture is generated in-test
 - crash isolation, `--trust-root`, exit codes and JSON output;
 - a **benign Qwen-style template** that must produce no MEDIUM+ finding, and a guard that constant folding stays bounded (< 1 s on `'a' * 10**10`).
 
-**CI.** `.github/workflows/ci.yml` runs the suite and a console-script smoke test on every push and PR, across Python 3.9–3.13 on Ubuntu and macOS (10 jobs). All Actions are pinned to commit SHAs and run with read-only `contents` permission.
+**CI.** `.github/workflows/ci.yml` runs the suite and a console-script smoke test on every push and PR, across Python 3.10–3.13 on Ubuntu and macOS plus 3.9 on macOS (9 jobs). All Actions are pinned to commit SHAs and run with read-only `contents` permission.
 
 **False-positive gate.** Every check change is re-run against a corpus of real downloaded models. The last run, on 2026-11-28, covered 29 GGUF and 9 HF dirs, 10,524 tensor headers and 16 templates (mostly Qwen-family). The result was **0 HIGH/CRITICAL**: 4 MEDIUM upstream-Qwen concealment phrases and 1 LOW non-pickle `model.bin` (CTranslate2).
 
@@ -525,7 +525,7 @@ modelsieve/
 │   ├── demo.tape            ← vhs script; re-record with `vhs demo/demo.tape`
 │   └── modelsieve-demo.gif  ← the README demo (real output)
 └── .github/workflows/
-    ├── ci.yml           ← tests on Python 3.9–3.13, Ubuntu + macOS
+    ├── ci.yml           ← tests on Python 3.9–3.13 (Ubuntu + macOS; 3.9 macOS only)
     └── publish.yml      ← PyPI release via Trusted Publishing (OIDC, no stored token)
 ```
 
