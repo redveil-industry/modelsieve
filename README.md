@@ -18,6 +18,8 @@ ModelSieve is a static security scanner for local LLM files: **GGUF** files and 
 
 > **What it cannot do:** prove that a model has **no trained-in backdoor**. Static inspection cannot detect behaviour learned into the weights. The verdict therefore always reads *"no findings from the checks run"* and lists what was **not** checked. It never says "clean".
 
+> **Study:** [What's inside the chat templates of the 400 most-downloaded GGUF and MLX models?](study/REPORT.md) There were no malicious findings, but 45% of chat repos ship a "do not tell the user" instruction, 22 of 200 MLX repos ship two different templates, and 7 request remote code. The scan used 5.5 GB of header bytes in place of 6.8 TB of weights.
+
 ---
 
 ## Table of contents
@@ -529,6 +531,11 @@ modelsieve/
 │   ├── make_demo_model.py   ← writes the deliberately malicious demo GGUF
 │   ├── demo.tape            ← vhs script; re-record with `vhs demo/demo.tape`
 │   └── modelsieve-demo.gif  ← the README demo (real output)
+├── study/
+│   ├── REPORT.md        ← top-400 Hugging Face study write-up
+│   ├── README.md        ← study harness documentation
+│   ├── hf_study.py      ← header-only Hugging Face scanning harness
+│   └── summary.json     ← aggregates behind the report
 └── .github/workflows/
     ├── ci.yml           ← tests on Python 3.9–3.13 (Ubuntu + macOS; 3.9 macOS only)
     └── publish.yml      ← PyPI release via Trusted Publishing (OIDC, no stored token)

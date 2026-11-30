@@ -1,0 +1,80 @@
+{
+  "scanner_version": "0.1.1",
+  "gguf": {
+    "listed": 200,
+    "scanned": 196,
+    "skipped": {
+      "GGUF header larger than N bytes": 3,
+      "gated/private": 1
+    },
+    "with_chat_template": 141,
+    "unique_templates": 68,
+    "worst_severity": {
+      "none": 105,
+      "MEDIUM": 90,
+      "LOW": 1
+    },
+    "repos_per_check": {
+      "MEDIUM template.concealment_instruction": 79,
+      "MEDIUM template.hidden_unicode": 8,
+      "MEDIUM template.content_trigger": 7,
+      "MEDIUM template.url": 5,
+      "MEDIUM template.content_trigger_markup": 4,
+      "MEDIUM gguf.unknown_type": 2,
+      "LOW gguf.layout_unverified": 2,
+      "LOW gguf.big_endian": 1
+    },
+    "unique_templates_per_template_check": {
+      "MEDIUM template.concealment_instruction": 24,
+      "MEDIUM template.content_trigger_markup": 2,
+      "MEDIUM template.hidden_unicode": 8,
+      "MEDIUM template.content_trigger": 6,
+      "MEDIUM template.url": 5
+    },
+    "repos_with_pickle_files": 11,
+    "repos_with_py_files": 14,
+    "repos_with_native_binaries": 1,
+    "bytes_fetched": 2347366594,
+    "rank_range_scanned": [
+      1,
+      200
+    ]
+  },
+  "mlx": {
+    "listed": 200,
+    "scanned": 200,
+    "skipped": {},
+    "with_chat_template": 175,
+    "unique_templates": 52,
+    "worst_severity": {
+      "none": 84,
+      "MEDIUM": 104,
+      "HIGH": 7,
+      "LOW": 5
+    },
+    "repos_per_check": {
+      "MEDIUM template.concealment_instruction": 64,
+      "LOW st.unindexed_tensors": 27,
+      "MEDIUM template.divergent_sources": 22,
+      "MEDIUM st.index_missing_shard": 20,
+      "HIGH code.auto_map": 7,
+      "LOW gen.logit_manipulation": 7,
+      "MEDIUM template.content_trigger": 6,
+      "MEDIUM code.python_file": 5,
+      "MEDIUM st.index_tensor_missing": 1
+    },
+    "unique_templates_per_template_check": {
+      "MEDIUM template.concealment_instruction": 15,
+      "MEDIUM template.divergent_sources": 4,
+      "MEDIUM template.content_trigger": 4
+    },
+    "repos_with_pickle_files": 0,
+    "repos_with_py_files": 5,
+    "repos_with_native_binaries": 0,
+    "bytes_fetched": 3191018440,
+    "rank_range_scanned": [
+      1,
+      200
+    ]
+  }
+}
