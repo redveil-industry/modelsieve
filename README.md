@@ -1,11 +1,17 @@
 # ModelSieve
 
+[![CI](https://github.com/redveil-industry/modelsieve/actions/workflows/ci.yml/badge.svg)](https://github.com/redveil-industry/modelsieve/actions/workflows/ci.yml)
+![Python 3.9–3.13](https://img.shields.io/badge/python-3.9%E2%80%933.13-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 ModelSieve is a static security scanner for local LLM files: **GGUF** files and **Hugging Face / MLX model directories** (safetensors weights plus their tokenizer and config JSON). It looks for ways a model file can attack the machine or the conversation **at inference time**, before you load it:
 
 - malicious **Jinja2 chat templates**, covering both sandbox escape (SSTI → code execution) and behavioural prompt injection (hidden instructions, trigger words, invisible unicode);
 - **malformed containers** built to exploit loader parsers (out-of-bounds offsets, integer-overflow counts, duplicate keys, hidden bytes);
 - **code-execution side channels**: pickle files, `trust_remote_code` hooks, and mlx-lm import hooks;
 - **corrupted or anomalous float weights**: NaN/Inf, all-zero tensors, outlier layers, and tampered HF cache blobs.
+
+![ModelSieve flagging a malicious GGUF: SSTI gadget, trigger-word branch, injected instruction, hidden trailing bytes](demo/modelsieve-demo.gif)
 
 > **Core rule: parse, never load.** ModelSieve never imports `gguf`, `safetensors`, `transformers` or `mlx`. It never renders a template, never unpickles and never imports model code. Loading is the attack surface, so the scanner reads raw bytes with its own bounds-checked readers.
 
@@ -34,22 +40,15 @@ ModelSieve is a static security scanner for local LLM files: **GGUF** files and 
 ## Quick start
 
 ```bash
-# scan one GGUF file
-python3 -I ~/tools/modelsieve/modelsieve.py ~/models/Qwen3-8B-Q5_K_M.gguf
+pipx install git+https://github.com/redveil-industry/modelsieve
 
-# scan an MLX / HF model directory, including float weight values
-python3 -I ~/tools/modelsieve/modelsieve.py --deep ~/models/Qwen-MLX-4bit
-
-# scan every model under a folder (walked recursively)
-python3 -I ~/tools/modelsieve/modelsieve.py ~/models ~/more-models
-
-# diff a third-party fine-tune's chat template against the original model's
-python3 -I ~/tools/modelsieve/modelsieve.py ./Some-Model-finetune --baseline ./Original-Model
+modelsieve ~/models/Qwen3-8B-Q5_K_M.gguf                          # one GGUF file
+modelsieve --deep ~/models/Qwen-MLX-4bit                          # MLX / HF dir, plus float weight values
+modelsieve ~/models ~/more-models                                 # every model under these folders
+modelsieve ./Some-Model-finetune --baseline ./Original-Model      # diff a fine-tune's template vs the original
 ```
 
-In fish, `modelsieve <path>` does the same thing; see [Shell shortcut](#shell-shortcut-fish).
-
-Always run it with **`python3 -I`** (isolated mode). Without `-I`, Python puts the current directory on `sys.path`. If you run it from inside a downloaded model folder, a planted `json.py` or `struct.py` would then execute in place of the standard library.
+The installed `modelsieve` command is safe to run from inside a downloaded model folder. A console script puts its own `bin/` directory on `sys.path`, not the current directory, so a planted `json.py` or `struct.py` in the model folder is never imported. This was verified by running the installed command in a folder containing both: they were ignored, and the planted `.py` was itself reported as `code.python_file`. When running **from source**, always use `python3 -I modelsieve.py …` (isolated mode) for the same protection.
 
 ---
 
@@ -57,24 +56,33 @@ Always run it with **`python3 -I`** (isolated mode). Without `-I`, Python puts t
 
 | Requirement | Why | Verified with |
 |---|---|---|
-| Python ≥ 3.8 | `math.prod`, walrus operator (syntax floor; only 3.11 is tested) | tested on 3.11.15 only |
+| Python ≥ 3.9 | `math.prod`, walrus operator | CI matrix: 3.9–3.13 on Ubuntu and macOS (see the CI badge) |
 | `jinja2` ≥ 3.1.6 | used **only** to parse templates into an AST, never to render | 3.1.6 |
-| `numpy` | only for `--deep` (imported lazily) | 2.4.6 |
-| `pytest` | only to run the test suite | 9.1.1 |
+| `numpy` (optional, `deep` extra) | only for `--deep` (imported lazily) | 2.4.6 |
+| `pytest` (optional, `test` extra) | only to run the test suite | 9.1.1 |
+
+### Install with pipx (recommended)
 
 ```bash
-python3 -m pip install "jinja2>=3.1.6" numpy pytest
+pipx install git+https://github.com/redveil-industry/modelsieve   # base scanner
+pipx inject modelsieve numpy                                      # add --deep support
 ```
 
-No install step is needed: `modelsieve.py` is a single self-contained file. The examples assume you cloned the repo to `~/tools/modelsieve`:
+### Run from source
 
 ```bash
 git clone https://github.com/redveil-industry/modelsieve ~/tools/modelsieve
+python3 -m pip install "jinja2>=3.1.6" numpy pytest
+python3 -I ~/tools/modelsieve/modelsieve.py --help
 ```
 
-### Shell shortcut (fish)
+`modelsieve.py` is a single self-contained file, so you can also copy just that file to an air-gapped machine.
 
-`~/.config/fish/functions/modelsieve.fish` wraps the full command, so every example in this README works as `modelsieve <args>`:
+If the installed jinja2 is older than 3.1.6, the scanner prints a warning. The scanner itself is not at risk, because it only parses, but any *loader* on that host that renders templates with that jinja2 is exposed to CVE-2024-56326 and CVE-2025-27516.
+
+### Shell shortcut (fish, source checkout)
+
+You don't need this with the pipx install. For a source checkout, `~/.config/fish/functions/modelsieve.fish` gives you the same `modelsieve` command:
 
 ```fish
 function modelsieve --description 'ModelSieve: static security scan of GGUF/HF/MLX models (parses, never loads)'
@@ -83,13 +91,7 @@ function modelsieve --description 'ModelSieve: static security scan of GGUF/HF/M
 end
 ```
 
-```fish
-modelsieve ~/models/Qwen-MLX-4bit        # one model dir
-modelsieve --deep -v .                                                   # the model dir you're in
-modelsieve ~/models --json > ~/scans/scan.json                          # whole store, JSON
-```
-
-All flags and the exit code (`$status` in fish) pass through unchanged. The function file sits outside this repo, so recreate it on a new machine by copying the block above into that path. If the installed jinja2 is older than 3.1.6, the scanner prints a warning. The scanner itself is not at risk, because it only parses, but any *loader* on that host that renders templates with that jinja2 is exposed to CVE-2024-56326 and CVE-2025-27516.
+All flags and the exit code (`$status` in fish) pass through unchanged.
 
 ---
 
@@ -176,13 +178,13 @@ The three footer lines matter as much as the findings:
 ### Save findings to a file
 
 ```bash
-python3 -I modelsieve.py ~/models -v > ~/scans/scan.txt
+modelsieve ~/models -v > ~/scans/scan.txt
 ```
 
 ### JSON output
 
 ```bash
-python3 -I modelsieve.py ~/models --json > ~/scans/scan.json
+modelsieve ~/models --json > ~/scans/scan.json
 ```
 
 Schema: one object per path argument.
@@ -284,7 +286,7 @@ flowchart LR
     subgraph UNTRUSTED["Untrusted: everything under the scanned path"]
         F1[GGUF bytes] --- F2[safetensors header] --- F3[JSON configs] --- F4[templates] --- F5[pickles] --- F6[symlinks]
     end
-    subgraph SCANNER["ModelSieve process (python3 -I)"]
+    subgraph SCANNER["ModelSieve process (console script, or python3 -I from source)"]
         R["bounded readers<br/>every length checked vs file size<br/>before any allocation"]
         P["jinja2 parse only<br/>bounded constant folding"]
         O["pickletools.genops<br/>opcode listing only"]
@@ -434,7 +436,7 @@ Only F32, F16, BF16 and F64 tensors are analysed. MLX packed `U32` weights and G
 #!/usr/bin/env bash
 # gate a model before it enters the shared model store
 set -u
-python3 -I ~/tools/modelsieve/modelsieve.py --deep --fail-on HIGH --json "$1" > "scan-$(basename "$1").json"
+modelsieve --deep --fail-on HIGH --json "$1" > "scan-$(basename "$1").json"
 rc=$?
 case $rc in
   0) echo "no HIGH+ findings from checks run" ;;
@@ -464,6 +466,8 @@ The suite has 72 tests and runs in under 1 s. Every fixture is generated in-test
 - an HF directory combining `auto_map`, `model_file`, import injection, a `Replace` rule, symlink escape, dangling link, index path traversal and divergent templates;
 - crash isolation, `--trust-root`, exit codes and JSON output;
 - a **benign Qwen-style template** that must produce no MEDIUM+ finding, and a guard that constant folding stays bounded (< 1 s on `'a' * 10**10`).
+
+**CI.** `.github/workflows/ci.yml` runs the suite and a console-script smoke test on every push and PR, across Python 3.9–3.13 on Ubuntu and macOS (10 jobs). All Actions are pinned to commit SHAs and run with read-only `contents` permission.
 
 **False-positive gate.** Every check change is re-run against a corpus of real downloaded models. The last run, on 2026-11-28, covered 29 GGUF and 9 HF dirs, 10,524 tensor headers and 16 templates (mostly Qwen-family). The result was **0 HIGH/CRITICAL**: 4 MEDIUM upstream-Qwen concealment phrases and 1 LOW non-pickle `model.bin` (CTranslate2).
 
@@ -512,9 +516,17 @@ flowchart TD
 modelsieve/
 ├── README.md            ← this file
 ├── LICENSE              ← MIT
+├── pyproject.toml       ← packaging: console script `modelsieve`, extras `deep` and `test`
 ├── .gitignore
 ├── modelsieve.py        ← the scanner (single file, stdlib + jinja2, numpy for --deep)
-└── test_modelsieve.py   ← 72 tests, in-test fixture writers
+├── test_modelsieve.py   ← 72 tests, in-test fixture writers
+├── demo/
+│   ├── make_demo_model.py   ← writes the deliberately malicious demo GGUF
+│   ├── demo.tape            ← vhs script; re-record with `vhs demo/demo.tape`
+│   └── modelsieve-demo.gif  ← the README demo (real output)
+└── .github/workflows/
+    ├── ci.yml           ← tests on Python 3.9–3.13, Ubuntu + macOS
+    └── publish.yml      ← PyPI release via Trusted Publishing (OIDC, no stored token)
 ```
 
 Never commit scan outputs (`--json` files, saved text reports): they list your local model paths and file names. `.gitignore` excludes `scan*.json`, `scan*.txt` and `out/`.
@@ -530,6 +542,7 @@ Never commit scan outputs (`--json` files, saved text reports): they list your l
 | Allowlists for calls, filters and tests; denylists only for attribute names | namespace attributes are arbitrary, so calls can be allowlisted but reads can't | some LOW noise on unusual string methods |
 | "No findings from checks run" instead of "clean" | static scanning cannot prove absence | less comforting output, and accurate |
 | Single file | easy to audit, copy to an air-gapped box and run with `python3 -I` | a long file; sections are clearly delimited |
+| GitHub Actions pinned to full commit SHAs; PyPI via Trusted Publishing | a security tool's own supply chain must not hinge on mutable tags or a long-lived token | SHAs need manual bumps |
 | `--deep` opt-in | float-stat passes on 50 GB BF16 models are slow | the default run doesn't inspect weight values (stated in the verdict) |
 
 ---
