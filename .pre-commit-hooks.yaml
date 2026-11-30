@@ -1,0 +1,12 @@
+# Runs only when a model artifact or HF/MLX config is part of the commit, then scans the whole working tree:
+# ModelSieve judges a model directory as a unit (templates in several files, shard indexes), so per-file scans would miss
+# cross-file findings such as divergent chat templates.
+- id: modelsieve
+  name: ModelSieve (scan model files)
+  description: Static security scan of GGUF / Hugging Face / MLX model files. Parses, never loads.
+  entry: modelsieve
+  args: ["."]
+  language: python
+  pass_filenames: false
+  require_serial: true
+  files: '\.(gguf|safetensors|jinja|bin|pt|pth|pkl|pickle|ckpt|npy|npz)$|(^|/)(config|tokenizer_config|tokenizer|chat_template|processor_config|generation_config|model\.safetensors\.index)\.json$'

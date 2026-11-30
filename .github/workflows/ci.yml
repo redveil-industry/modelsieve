@@ -29,7 +29,11 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install package with test extras
         run: python -m pip install ".[test]"
+      - name: Fetch SARIF 2.1.0 schema (tests validate --sarif output against it)
+        run: curl -sfL -o "$RUNNER_TEMP/sarif-schema.json" https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json
       - name: Tests (isolated mode, as documented)
+        env:
+          MODELSIEVE_SARIF_SCHEMA: ${{ runner.temp }}/sarif-schema.json
         run: python -I -m pytest -q test_modelsieve.py
       - name: Console script smoke test
         run: modelsieve --help

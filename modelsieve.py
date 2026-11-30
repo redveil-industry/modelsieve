@@ -24,7 +24,7 @@ import jinja2
 import jinja2.ext
 import jinja2.nodes as N
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 SEVERITIES = ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
 RANK = {s: i for i, s in enumerate(SEVERITIES)}
 
@@ -1142,6 +1142,40 @@ def verdict(rep: Report) -> str:
     return f"{head} Not checked: {'; '.join(gaps)}."
 
 
+_SARIF_LEVEL = {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning", "LOW": "note", "INFO": "note"}
+_SECURITY_SEVERITY = {"CRITICAL": "9.5", "HIGH": "8.0", "MEDIUM": "5.5", "LOW": "3.0", "INFO": "0.0"}  # GitHub code-scanning ranking
+REPO_URL = "https://github.com/redveil-industry/modelsieve"
+
+
+def sarif(reports, verbose=False) -> dict:
+    """SARIF 2.1.0 for GitHub code scanning. URIs are relative to the cwd when the file is inside it."""
+    import urllib.parse
+    rules, results = {}, []
+    for _, rep in reports:
+        for f in rep.findings:
+            if f.severity == "INFO" and not verbose:
+                continue
+            file_part, _, detail = f.source.partition("::")
+            file_part = file_part.split("!", 1)[0]
+            rel = os.path.relpath(file_part)
+            uri = urllib.parse.quote(rel.replace(os.sep, "/")) if not rel.startswith("..") else "file://" + urllib.parse.quote(os.path.abspath(file_part))
+            rule = rules.setdefault(f.check, {
+                "id": f.check, "name": f.check.replace(".", "_"),
+                "shortDescription": {"text": f.message},
+                "helpUri": f"{REPO_URL}#check-reference",
+                "properties": {"security-severity": _SECURITY_SEVERITY[f.severity], "tags": ["security", f.check.split(".")[0]]},
+            })
+            if float(_SECURITY_SEVERITY[f.severity]) > float(rule["properties"]["security-severity"]):
+                rule["properties"]["security-severity"] = _SECURITY_SEVERITY[f.severity]
+            text = f.message + (f" [{detail}]" if detail else "") + (f": {f.evidence}" if f.evidence else "")
+            results.append({"ruleId": f.check, "level": _SARIF_LEVEL[f.severity], "message": {"text": text},
+                            "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+                            "properties": {"modelsieve-severity": f.severity}})
+    return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "ModelSieve", "version": VERSION, "informationUri": REPO_URL,
+                                          "rules": list(rules.values())}}, "results": results}]}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Static security scanner for GGUF / HF / MLX model artifacts (parses, never loads).")
     ap.add_argument("paths", nargs="+", help=".gguf, .safetensors, pickle, .jinja file, or a directory (walked)")
@@ -1149,6 +1183,7 @@ def main(argv=None):
     ap.add_argument("--baseline", help="known-good model (dir/.gguf/.jinja): diff chat templates against it")
     ap.add_argument("--fail-on", default="HIGH", choices=SEVERITIES, help="exit 1 if any finding at/above this severity (default HIGH)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--sarif", metavar="FILE", help="also write findings as SARIF 2.1.0 to FILE (GitHub code scanning)")
     ap.add_argument("-v", "--verbose", action="store_true", help="include INFO findings")
     ap.add_argument("--trust-root", action="append", default=[], help="directory that model symlinks may legitimately point into (repeatable)")
     a = ap.parse_args(argv)
@@ -1167,6 +1202,9 @@ def main(argv=None):
             rc = 2
         elif rc == 0 and any(RANK[f.severity] >= RANK[a.fail_on] for f in rep.findings):
             rc = 1
+    if a.sarif:
+        with open(a.sarif, "w", encoding="utf-8") as fh:
+            json.dump(sarif(reports, a.verbose), fh, indent=2)
     if a.json:
         print(json.dumps([{"path": p, "version": VERSION, "findings": [asdict(f) for f in r.findings], "coverage": r.coverage,
                            "errors": r.errors, "verdict": verdict(r)} for p, r in reports], indent=2))

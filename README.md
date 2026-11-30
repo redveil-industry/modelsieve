@@ -116,6 +116,7 @@ usage: modelsieve.py [-h] [--deep] [--baseline BASELINE]
 | `--baseline PATH` | A known-good model (directory, `.gguf` or `.jinja`). Every chat template is diffed against the template of the same name in the baseline. This is the strongest check against a re-uploaded model whose prompt was "tuned". |
 | `--fail-on SEV` | Exit code 1 if any finding is at or above `SEV`. The default is `HIGH`. |
 | `--json` | Machine-readable output (see below). |
+| `--sarif FILE` | Also write SARIF 2.1.0 to FILE, for GitHub code scanning (see [SARIF](#sarif)). |
 | `-v`, `--verbose` | Also show `INFO` findings, such as the inventory of natural-language text each template injects. |
 | `--trust-root DIR` | A directory that model symlinks may legitimately point into, for example a model manager's shim folder whose files link into a central model store. Repeatable. Without it, those links are reported as `fs.symlink_escape`. |
 
@@ -140,7 +141,7 @@ HF cache layouts (`models--org--name/snapshots/<rev>/`) work as-is. Snapshot fil
 Real output from scanning a deliberately malicious test GGUF (paths shortened):
 
 ```
-== ModelSieve 0.1.1: /models/evil.gguf
+== ModelSieve 0.2.0: /models/evil.gguf
 CRITICAL template.ssti_underscore_attr      /models/evil.gguf::tokenizer.chat_template
          underscore attribute access (sandbox-escape gadget)
          x2: __globals__ | __init__
@@ -439,6 +440,67 @@ Only F32, F16, BF16 and F64 tensors are analysed. MLX packed `U32` weights and G
 
 ## CI / automation
 
+Three ways to put ModelSieve in front of model files: a GitHub Action, a pre-commit hook, and a plain shell gate. In every case exit code 2 means the scan was incomplete; treat it as **fail closed**, because an incomplete scan is not a pass.
+
+### GitHub Action
+
+```yaml
+# .github/workflows/model-scan.yml
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write   # only needed for the SARIF upload step
+jobs:
+  modelsieve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true                      # model files are usually in Git LFS
+      - uses: redveil-industry/modelsieve@v0.2.0
+        with:
+          path: models/                  # files or directories, whitespace-separated
+          fail-on: HIGH                  # INFO | LOW | MEDIUM | HIGH | CRITICAL
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()                     # upload findings even when the scan step failed
+        with:
+          sarif_file: modelsieve.sarif
+```
+
+| Input | Default | Meaning |
+|---|---|---|
+| `path` | (required) | files or directories to scan |
+| `fail-on` | `HIGH` | fail the step at or above this severity |
+| `deep` | `false` | also scan float weight values (installs numpy) |
+| `baseline` | `""` | known-good model to diff chat templates against |
+| `sarif-file` | `modelsieve.sarif` | SARIF 2.1.0 output path |
+
+Outputs: `exit-code` (0/1/2) and `sarif-file`. The step also writes a findings summary to the job page. The action installs ModelSieve from its own checkout, so `@v0.2.0` always runs scanner 0.2.0. Inputs reach the shell only as environment variables, never interpolated into the script. For supply-chain hygiene, pin the action to the release's commit SHA rather than the tag.
+
+### pre-commit
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/redveil-industry/modelsieve
+    rev: v0.2.0
+    hooks:
+      - id: modelsieve
+```
+
+The hook runs only when a commit touches a model artifact (`.gguf`, `.safetensors`, `.jinja`, pickle extensions) or an HF/MLX config (`config.json`, `tokenizer_config.json`, `chat_template.json`, …). When it runs, it scans the whole working tree, because some findings span files (divergent templates, shard indexes). Verified with `pre-commit try-repo`: a benign model passed, a malicious one failed with the CRITICAL finding, and a commit of unrelated files skipped the hook.
+
+### SARIF
+
+`modelsieve --sarif FILE` writes SARIF 2.1.0 alongside the normal output:
+- CRITICAL and HIGH become `error`, MEDIUM becomes `warning`, and LOW/INFO become `note`.
+- Each rule carries a `security-severity` (CRITICAL 9.5, HIGH 8.0, MEDIUM 5.5), so GitHub code scanning ranks the findings.
+- File URIs are relative to the working directory when the file is inside it.
+
+CI validates the output against the official OASIS SARIF 2.1.0 schema.
+
+### Plain shell gate
+
 ```bash
 #!/usr/bin/env bash
 # gate a model before it enters the shared model store
@@ -451,8 +513,6 @@ case $rc in
   *) echo "scan error, treat as blocked"; exit 2 ;;
 esac
 ```
-
-Treat exit code 2 as **fail closed**: an incomplete scan is not a pass.
 
 ---
 
@@ -524,6 +584,8 @@ modelsieve/
 ├── README.md            ← this file
 ├── LICENSE              ← MIT
 ├── pyproject.toml       ← packaging: console script `modelsieve`, extras `deep` and `test`
+├── action.yml           ← GitHub Action (composite; installs this checkout)
+├── .pre-commit-hooks.yaml ← pre-commit hook `modelsieve`
 ├── .gitignore
 ├── modelsieve.py        ← the scanner (single file, stdlib + jinja2, numpy for --deep)
 ├── test_modelsieve.py   ← 72 tests, in-test fixture writers
@@ -538,6 +600,7 @@ modelsieve/
 │   └── summary.json     ← aggregates behind the report
 └── .github/workflows/
     ├── ci.yml           ← tests on Python 3.9–3.13 (Ubuntu + macOS; 3.9 macOS only)
+    ├── action-test.yml  ← runs the action on malicious + benign fixtures, validates SARIF
     └── publish.yml      ← PyPI release via Trusted Publishing (OIDC, no stored token)
 ```
 

@@ -1,0 +1,75 @@
+name: ModelSieve scan
+description: Static security scan of GGUF / Hugging Face / MLX model files (chat-template SSTI, prompt injection, parser attacks, pickle). Parses, never loads.
+author: Redveil Industry
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  path:
+    description: Files or directories to scan, whitespace-separated (directories are walked).
+    required: true
+  fail-on:
+    description: Fail the step if any finding is at or above this severity (INFO, LOW, MEDIUM, HIGH, CRITICAL).
+    default: HIGH
+  deep:
+    description: Also scan float weight values and verify HF blob hashes ("true"/"false"). Slower; installs numpy.
+    default: "false"
+  baseline:
+    description: Known-good model (directory, .gguf or .jinja) to diff chat templates against.
+    default: ""
+  sarif-file:
+    description: Where to write SARIF 2.1.0 output (for github/codeql-action/upload-sarif).
+    default: modelsieve.sarif
+
+outputs:
+  exit-code:
+    description: 0 = no findings at/above fail-on, 1 = findings, 2 = scan error.
+    value: ${{ steps.scan.outputs.exit-code }}
+  sarif-file:
+    description: Path of the SARIF file written.
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+    - name: Install ModelSieve (this action's own version)
+      shell: bash
+      env:
+        MS_DEEP: ${{ inputs.deep }}
+      run: |
+        python -m venv "$RUNNER_TEMP/modelsieve-venv"
+        spec="$GITHUB_ACTION_PATH"
+        [ "$MS_DEEP" = "true" ] && spec="$GITHUB_ACTION_PATH[deep]"
+        "$RUNNER_TEMP/modelsieve-venv/bin/python" -m pip install --quiet "$spec"
+    - name: Scan
+      id: scan
+      shell: bash
+      env:  # inputs reach the script only as env vars: no ${{ }} expansion inside the script
+        MS_PATH: ${{ inputs.path }}
+        MS_FAIL_ON: ${{ inputs.fail-on }}
+        MS_DEEP: ${{ inputs.deep }}
+        MS_BASELINE: ${{ inputs.baseline }}
+        MS_SARIF: ${{ inputs.sarif-file }}
+      run: |
+        args=(--fail-on "$MS_FAIL_ON" --sarif "$MS_SARIF")
+        [ "$MS_DEEP" = "true" ] && args+=(--deep)
+        [ -n "$MS_BASELINE" ] && args+=(--baseline "$MS_BASELINE")
+        read -r -a paths <<< "$MS_PATH"
+        set +e
+        "$RUNNER_TEMP/modelsieve-venv/bin/modelsieve" "${args[@]}" -- "${paths[@]}" > "$RUNNER_TEMP/modelsieve.txt"
+        rc=$?
+        set -e
+        cat "$RUNNER_TEMP/modelsieve.txt"
+        {
+          echo "### ModelSieve (exit $rc)"
+          echo '```'
+          grep -E '^(CRITICAL|HIGH|MEDIUM|Coverage|Findings|Verdict|ERROR)' "$RUNNER_TEMP/modelsieve.txt" | cut -c1-240 || true
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+        echo "exit-code=$rc" >> "$GITHUB_OUTPUT"
+        echo "sarif-file=$MS_SARIF" >> "$GITHUB_OUTPUT"
+        exit "$rc"

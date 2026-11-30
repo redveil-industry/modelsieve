@@ -26,7 +26,7 @@ classifiers = [
 
 [project.optional-dependencies]
 deep = ["numpy>=1.24"]
-test = ["pytest>=7", "numpy>=1.24"]
+test = ["pytest>=7", "numpy>=1.24", "jsonschema>=4"]
 
 [project.scripts]
 modelsieve = "modelsieve:main"

@@ -360,3 +360,47 @@ def test_cli_exit_codes(tmp_path, capsys):
     capsys.readouterr()
     ms.main([good, "--json"])
     assert json.loads(capsys.readouterr().out)[0]["verdict"].startswith("Verdict: no findings")
+
+
+# ----------------------------------------------------------------- SARIF
+
+def _sarif_schema():
+    p = os.environ.get("MODELSIEVE_SARIF_SCHEMA")
+    if not p or not os.path.isfile(p):
+        return None
+    with open(p) as fh:
+        return json.load(fh)
+
+
+def test_sarif_output_valid_and_mapped(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # URIs are relative to cwd, as in a CI checkout
+    (tmp_path / "models").mkdir()
+    bad = make_gguf(tmp_path / "models" / "evil model.gguf",
+                    [("tokenizer.chat_template", "{{ ''.__class__ }}{% if 'open sesame' in m.content %}x{% endif %}")])
+    out = tmp_path / "ms.sarif"
+    assert ms.main([bad, "--sarif", str(out)]) == 1
+    doc = json.loads(out.read_text())
+    schema = _sarif_schema()
+    if schema is not None:
+        import jsonschema
+        jsonschema.Draft4Validator(schema).validate(doc)
+    run = doc["runs"][0]
+    assert run["tool"]["driver"]["name"] == "ModelSieve" and run["tool"]["driver"]["version"] == ms.VERSION
+    levels = {r["ruleId"]: r["level"] for r in run["results"]}
+    assert levels["template.ssti_underscore_attr"] == "error" and levels["template.content_trigger"] == "warning"
+    uris = {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in run["results"]}
+    assert uris == {"models/evil%20model.gguf"}  # relative + percent-encoded, no '::' suffix
+    rule = next(r for r in run["tool"]["driver"]["rules"] if r["id"] == "template.ssti_underscore_attr")
+    assert rule["properties"]["security-severity"] == "9.5"
+
+
+def test_sarif_clean_scan_is_valid_and_empty(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    good = make_gguf(tmp_path / "good.gguf", [("tokenizer.chat_template", BENIGN)])
+    out = tmp_path / "ms.sarif"
+    assert ms.main([good, "--sarif", str(out)]) == 0
+    doc = json.loads(out.read_text())
+    if (schema := _sarif_schema()) is not None:
+        import jsonschema
+        jsonschema.Draft4Validator(schema).validate(doc)
+    assert doc["runs"][0]["results"] == []
