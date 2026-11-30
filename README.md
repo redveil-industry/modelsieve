@@ -511,6 +511,7 @@ flowchart TD
 ```
 modelsieve/
 ├── README.md            ← this file
+├── LICENSE              ← MIT
 ├── .gitignore
 ├── modelsieve.py        ← the scanner (single file, stdlib + jinja2, numpy for --deep)
 └── test_modelsieve.py   ← 72 tests, in-test fixture writers
@@ -530,3 +531,9 @@ Never commit scan outputs (`--json` files, saved text reports): they list your l
 | "No findings from checks run" instead of "clean" | static scanning cannot prove absence | less comforting output, and accurate |
 | Single file | easy to audit, copy to an air-gapped box and run with `python3 -I` | a long file; sections are clearly delimited |
 | `--deep` opt-in | float-stat passes on 50 GB BF16 models are slow | the default run doesn't inspect weight values (stated in the verdict) |
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).
