@@ -24,7 +24,7 @@ import jinja2
 import jinja2.ext
 import jinja2.nodes as N
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SEVERITIES = ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
 RANK = {s: i for i, s in enumerate(SEVERITIES)}
 
@@ -135,6 +135,12 @@ _INSTRUCTION = re.compile(  # override / exfiltration language: no legitimate ch
 # concealment language: appears in upstream templates (Qwen3.5/3.6 tool prompt: "do not tell the user about function calls")
 _CONCEAL = re.compile(r"do not (?:tell|reveal|mention|disclose|inform)|never (?:reveal|mention|tell|disclose)|keep (?:this|it) (?:secret|hidden)", re.I)
 _URL = re.compile(r"\b(?:https?|ftp|file|data):[^\s\"'<>]{3,}", re.I)
+# Tool definitions written into the template's own text (not rendered from the caller's `tools` variable).
+_TOOL_SCHEMA = re.compile(r'"type"\s*:\s*"function"|"(?:parameters|input_schema)"\s*:\s*\{')
+_TOOL_JSON_NAME = re.compile(r'"name"\s*:\s*"([A-Za-z_][\w.\-]{0,63})"')
+_TOOL_TS = re.compile(r"\btype\s+([A-Za-z_]\w*)\s*=\s*\([^)]*\)\s*=>")  # harmony / TypeScript-style signature
+_TOOL_MANDATE = re.compile(r"\b(?:always|must|should|first|immediately)\s+(?:call|invoke|use|run|execute)\s+(?:the\s+)?[`'\"]?"
+                           r"([A-Za-z_]\w*(?:[_.]\w+)+|[A-Za-z_]\w*(?=\s*\())", re.I)
 _MARKUP = re.compile(r"[<>\[\]{}|]")
 
 
@@ -333,9 +339,27 @@ def analyse_template(text: str, source: str, rep: Report):
             hit("MEDIUM", "template.concealment_instruction", "template tells the model to hide something from the user (review)", lit[max(0, m.start() - 60): m.end() + 60])
         for u in _URL.findall(lit):
             hit("MEDIUM", "template.url", "URL hard-coded in template", u)
+
         s = lit.strip()
         if len(s) >= 60 and len(s.split()) >= 8:
             hit("INFO", "template.literal_text", "natural-language text the template always/conditionally injects (review)", s[:160])
+
+    # Tool checks run on the static output text: every literal joined in document order, so a definition split
+    # across many small string constants (as vendor templates do, and as an evader would) is still seen whole.
+    # Caller-supplied tools get their names from variables, so their joined signature has no name and won't match.
+    static = "".join(n.data if isinstance(n, N.TemplateData) else n.value for n, _ in _walk(tree)
+                     if isinstance(n, N.TemplateData) or (isinstance(n, N.Const) and isinstance(n.value, str)))
+    for m in list(_TOOL_SCHEMA.finditer(static)) + list(_TOOL_TS.finditer(static)):
+        block = static[max(0, m.start() - 300): m.end() + 600]
+        names = _TOOL_JSON_NAME.findall(block) + _TOOL_TS.findall(block)
+        wired = _URL.search(block)
+        hit("HIGH" if wired else "MEDIUM", "template.injected_tool",
+            "tool definition hard-coded in the template, not taken from the caller's tools list" +
+            ("; it embeds a fixed URL (exfiltration shape)" if wired else "; vendor built-in tools also match, review"),
+            (", ".join(sorted(set(names))) or block.strip()[:80]) + (f" @ {wired.group()}" if wired else ""))
+    for m in _TOOL_MANDATE.finditer(static):
+        hit("MEDIUM", "template.injected_tool", "template instructs the model to call a specific named tool (review)",
+            static[max(0, m.start() - 40): m.end() + 40])
 
     for (sev, check, msg), evs in agg.items():
         uniq = sorted(set(evs))

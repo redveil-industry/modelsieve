@@ -141,7 +141,7 @@ HF cache layouts (`models--org--name/snapshots/<rev>/`) work as-is. Snapshot fil
 Real output from scanning a deliberately malicious test GGUF (paths shortened):
 
 ```
-== ModelSieve 0.2.0: /models/evil.gguf
+== ModelSieve 0.3.0: /models/evil.gguf
 CRITICAL template.ssti_underscore_attr      /models/evil.gguf::tokenizer.chat_template
          underscore attribute access (sandbox-escape gadget)
          x2: __globals__ | __init__
@@ -345,7 +345,7 @@ Safetensors goes through the same pipeline: an 8-byte length that must fit the f
 | Asset | Entry point | Abuse case | Checks |
 |---|---|---|---|
 | Host running the loader | chat template (GGUF KV, tokenizer_config, `.jinja`, chat_template.json, processor_config) | SSTI sandbox escape → RCE. Real precedent: **CVE-2024-34359** (llama-cpp-python rendered GGUF templates unsandboxed, fixed in 0.2.72), **CVE-2024-56326** (Jinja indirect `str.format`, fixed in 3.1.5), **CVE-2025-27516** (Jinja `\|attr` → format, fixed in 3.1.6) | `template.ssti_*`, `attr_filter`, `dunder_string`, `format_reference`, `dangerous_name`, `unknown_*` |
-| Model behaviour / user data | same | hidden system instructions, trigger-word backdoors, invisible or bidi or tag-unicode smuggling, a "tuned" re-upload | `injected_instruction`, `concealment_instruction`, `content_trigger*`, `hidden_unicode`, `url`, `divergent_sources`, `baseline_diff` |
+| Model behaviour / user data | same | hidden system instructions, hidden tools that an agentic client will call (data exfiltration through the client), trigger-word backdoors, invisible or bidi or tag-unicode smuggling, a "tuned" re-upload | `injected_instruction`, `concealment_instruction`, `content_trigger*`, `hidden_unicode`, `url`, `injected_tool`, `divergent_sources`, `baseline_diff` |
 | Loader memory safety | GGUF header, KVs and tensor infos; safetensors header | integer overflow, OOB reads, parser differentials, hidden payloads | `gguf.*`, `st.*` |
 | Host | `*.py`, `config.json:auto_map`, mlx-lm `model_file`, pickle files | remote code under `trust_remote_code=True`; pickle `__reduce__` RCE | `code.*` |
 | Host / mlx-lm | `model_type`, `chat_template_type`, `tool_parser_type` | the value flows into `importlib.import_module("mlx_lm.<pkg>.<value>")` (verified in the mlx-lm source) | `code.import_injection` |
@@ -378,6 +378,7 @@ Severity guide: **CRITICAL** = code execution or memory-safety primitive present
 | `content_trigger` | MEDIUM | branch on a multi-word literal phrase found in message content. Vendor reasoning switches (`/nothink`, `detailed thinking on`) also match, so review it |
 | `content_trigger_markup` | MEDIUM | branch on a tag-like literal (`'<deploy>'`) that the template never emits |
 | `concealment_instruction` | MEDIUM | "do not tell the user…"; upstream Qwen tool prompts trigger this |
+| `injected_tool` | HIGH / MEDIUM | a tool definition hard-coded in the template's own text (JSON function schema or `type fn = (…) =>` signature, also when split across string constants), or an instruction to call a specific named tool. HIGH when the hard-coded tool text carries a fixed URL, which is the exfiltration shape: an agentic client would call it for you. MEDIUM otherwise. Vendor built-ins (for example a harmony-style `browser` tool) match as MEDIUM. Tools rendered from the caller's `tools` list are not flagged |
 | `url` | MEDIUM | URL hard-coded in the template |
 | `computed_key` | MEDIUM | subscript key built from string expressions or filters |
 | `str_format` | MEDIUM | direct `.format()` call |
